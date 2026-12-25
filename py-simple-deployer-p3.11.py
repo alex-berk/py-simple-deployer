@@ -6,6 +6,7 @@ import sys
 import threading
 import os
 import json
+import re
 from dataclasses import dataclass
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Optional, Tuple
@@ -17,6 +18,7 @@ SETTINGS_FILENAME = os.getenv(
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = os.getenv("PORT", "8069")
 UUID = os.getenv("UUID")
+REPOS_URL = os.getenv("REPOS_URL", "")
 
 if not PROJECTS_DIR:
     raise Exception(f"Missing env param PROJECTS_DIR")
@@ -106,24 +108,53 @@ class DeployerOrchestrator:
             return ("Couldn't find the folder with projects:",
                     self.base_dir)
         for project_dir in project_dirs:
-            path = os.path.join(self.base_dir, project_dir)
-            settings_path = os.path.join(path, SETTINGS_FILENAME)
-            if os.path.exists(settings_path):
-                # one broken config shouldn't affect other projects
-                try:
-                    self._deployers[project_dir] = Deployer(path)
-                except (AttributeError, EnvironmentError, KeyError, TypeError, ValueError) as e:
-                    self._invalid_settings[project_dir] = repr(e)
+            self._load_project(project_dir)
+
+    def _load_project(self, project_dir):
+        path = os.path.join(self.base_dir, project_dir)
+        if os.path.exists(os.path.join(path, SETTINGS_FILENAME)):
+            # one broken config shouldn't affect other projects
+            try:
+                self._deployers[project_dir] = Deployer(path)
+            except (AttributeError, EnvironmentError, KeyError, TypeError, ValueError) as e:
+                self._invalid_settings[project_dir] = repr(e)
+
+    def _clone_project(self, project_name: str, path: str) -> Optional[str]:
+        """Returns an error text if the project couldn't be cloned"""
+        try:
+            command_out = subprocess.run(
+                ["git", "clone", "--branch", "main", "--", REPOS_URL.rstrip("/") + "/" + project_name + ".git", path],
+                capture_output=True, text=True)
+        except OSError as e:
+            return str(e)
+        return command_out.stderr if command_out.returncode else None
 
     def run_deployer(self, project_name: str, pull_first: bool) -> Tuple[dict, Optional[int]]:
+        with DEPLOY_LOCK:
+            return self._run_deployer(project_name, pull_first)
+
+    def _run_deployer(self, project_name: str, pull_first: bool) -> Tuple[dict, Optional[int]]:
+        path = os.path.join(self.base_dir, project_name)
+        # the name becomes a part of the path and the url, so it can't have slashes
+        is_valid_name = re.match(r"^(?!\.+$)[A-Za-z0-9._-]+\Z", project_name)
+        if is_valid_name and project_name not in self._deployers and project_name not in self._invalid_settings:
+            if REPOS_URL and not os.path.exists(path):
+                error = self._clone_project(project_name, path)
+                if error:
+                    return ({"message": "Couldn't clone project '{}': {}".format(project_name, error)}, 500)
+                pull_first = False
+            # another request could have cloned it while this one was waiting
+            self._load_project(project_name)
+
         if project_name in self._invalid_settings:
             return ({"message": "Invalid deploy settings for project '{}': {}".format(
                 project_name, self._invalid_settings[project_name])}, 500)
         deployer = self._deployers.get(project_name)
+        if not deployer and is_valid_name and os.path.isdir(path):
+            return ({"message": "project '{}' doesn't have {}".format(project_name, SETTINGS_FILENAME)}, 404)
         if not deployer:
             return ({"message": f"project '{project_name}' doesn't exist"}, 404)
-        with DEPLOY_LOCK:
-            result = deployer.deploy(pull_first)
+        result = deployer.deploy(pull_first)
         if result.error:
             return ({"message": f"Encountered an error while running. Details:\nCommand: {result.details.command}, Step: '{result.details.step}'\n{result.details.code}: {result.details.stderr}"}, 500)
 

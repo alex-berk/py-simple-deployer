@@ -12,6 +12,7 @@ Installer will ask you to provide some variables:
 * Project direcrory - folder where deployer service will be looking for subdirectories with deploy config file
 * Name of the deploy config file. Default is `lhs-deployer-settings.json`, located in the root of each project
 * Host and Port to for the deployer to listen
+* (optional) URL to clone missing projects from, like `https://github.com/your-name`
 
 The installer saves your answers to `/etc/simpledeploy.env`, which only root can read, and creates a `simpledeploy.service` in the `/etc/systemd/system` directory with content like that:
 
@@ -51,6 +52,15 @@ On each deploy, the deployer checks out the `main` branch of the project and pul
 On the server all your projects have to be stored in one directory. Path to that directory should be stored in the `PROJECTS_DIR` that you specified during installation process. If you need to change the direcory, run `install.sh` again.
 
 The service runs as root, and git refuses to work with repositories that belong to another user. Clone the projects as root, or allow each one with `sudo git config --system --add safe.directory <path to the project>`.
+
+### Cloning missing projects
+
+If you set the URL to clone from during the installation, a deploy request for a project without a folder clones the `main` branch of `<URL>/<project>.git` into the projects directory, and then runs its commands. Without the URL such requests get a `404` response.
+Anyone with the deploy token can then run the deploy config of any repository under that URL as root, so use a URL where you trust all the repositories.
+
+For private repositories, root needs saved git credentials or an SSH key. With SSH, connect to the host once as root to accept its key. Files that are not in the repository, like `.env`, have to be added by hand: if the first deploy fails without them, add them to the new folder and deploy again.
+
+To turn this off, clear `REPOS_URL` in `/etc/simpledeploy.env` and run `systemctl restart simpledeploy`.
 
 ### Adding a deploy config
 
