@@ -28,7 +28,7 @@ function get_user_input() {
 		echo "$2"
 		return
 	fi
-	read -r -p "$1 [$2]: " inp
+	read -r -p "$1${2:+ [$2]}: " inp
 	echo "${inp:-$2}"
 }
 
@@ -65,6 +65,7 @@ PROJECTS_DIR="${SCRIPT_DIR%/*}"
 SETTINGS_FILENAME="lhs-deployer-settings.json"
 HOST="0.0.0.0"
 PORT="8069"
+REPOS_URL=""
 UUID=""
 # settings from the previous installation replace the defaults
 if [ -f "$SETTINGS_FILE" ]; then
@@ -76,12 +77,13 @@ PROJECTS_DIR=$(get_user_input "Path to the directory with projects" "$PROJECTS_D
 SETTINGS_FILENAME=$(get_user_input "Name for the file with deploy settings" "$SETTINGS_FILENAME")
 HOST=$(get_user_input "Host" "$HOST")
 PORT=$(get_user_input "Port" "$PORT")
+REPOS_URL=$(get_user_input "URL to clone missing projects from, like https://github.com/your-name (optional)" "$REPOS_URL")
 if [ -z "$UUID" ]; then
 	UUID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)
 fi
 
 # systemd versions disagree on how to escape these in the settings file
-case "$PROJECTS_DIR$SETTINGS_FILENAME$HOST$PORT" in
+case "$PROJECTS_DIR$SETTINGS_FILENAME$HOST$PORT$REPOS_URL" in
 	*[\'\\]*) fail "Settings can't contain single quotes or backslashes" ;;
 esac
 
@@ -102,6 +104,7 @@ fi
 	setting SETTINGS_FILENAME "$SETTINGS_FILENAME"
 	setting HOST "$HOST"
 	setting PORT "$PORT"
+	setting REPOS_URL "$REPOS_URL"
 	setting UUID "$UUID"
 } > "$SETTINGS_FILE") && chmod 600 "$SETTINGS_FILE" || fail "Couldn't write $SETTINGS_FILE"
 
