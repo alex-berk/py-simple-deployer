@@ -3,6 +3,7 @@ import os
 import json
 from dataclasses import dataclass
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from typing import Optional, Tuple
 
 
 PROJECTS_DIR = os.getenv("PROJECTS_DIR")
@@ -38,7 +39,7 @@ class CommandResult:
 
 
 class Deployer:
-    def __init__(self, base_path) -> None:
+    def __init__(self, base_path: str) -> None:
         self.base_path = base_path
         self._settings = {}
         self._commands: list[Command] = []
@@ -99,7 +100,7 @@ class DeployerOrchestrator:
             if os.path.exists(settings_path):
                 self._deployers[project_dir] = Deployer(path)
 
-    def run_deployer(self, project_name: str, pull_first: bool, checkout_branch: str) -> (dict, int):
+    def run_deployer(self, project_name: str, checkout_first: bool) -> Tuple[dict, Optional[int]]:
         deployer = self._deployers.get(project_name)
         if not deployer:
             return ({"message": f"project '{project_name}' doesn't exist"}, 404)
