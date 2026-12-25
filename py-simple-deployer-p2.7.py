@@ -1,18 +1,26 @@
 import subprocess
 import os
 import json
-from collections import namedtuple
 from BaseHTTPServer import HTTPServer, BaseHTTPRequestHandler
 
-SETTINGS_FILENAME = "lhs-deployer-settings.json"
-PROJECTS_DIR = "NOT_SPECIFIED"  # You can specify your PROJECTS_DIR here
-HOST = "0.0.0.0"
-PORT = 8069
+PROJECTS_DIR = os.getenv("PROJECTS_DIR")
+SETTINGS_FILENAME = os.getenv("SETTINGS_FILENAME", "lhs-deployer-settings.json")
+BRANCH_NAME = os.getenv("BRANCH_NAME", "")
+HOST = os.getenv("HOST", "0.0.0.0")
+PORT = os.getenv("PORT", "8069")
 
-Command = namedtuple("Command", ["name", "steps", "optional"])
+if not PROJECTS_DIR:
+    raise Exception("Missing env param PROJECTS_DIR")
 
 
-class ErrorDetails:
+class Command(object):
+    def __init__(self, name, steps, optional=False):
+        self.name = name
+        self.steps = steps
+        self.optional = optional
+
+
+class ErrorDetails(object):
     def __init__(self, code, stderr, command, step):
         self.code = code
         self.stderr = stderr
@@ -20,13 +28,13 @@ class ErrorDetails:
         self.step = step
 
 
-class CommandResult:
+class CommandResult(object):
     def __init__(self, error, details=None):
         self.error = error
         self.details = details
 
 
-class Deployer:
+class Deployer(object):
     def __init__(self, base_path):
         self.base_path = base_path
         self._settings = {}
@@ -54,11 +62,15 @@ class Deployer:
                                                         command=command.name, step=step))
         return CommandResult(error=False)
 
-    def deploy(self, checkout_first):
+    def deploy(self, pull_first, checkout_branch):
         commands_to_run = self._commands
-        if checkout_first:
-            commands_to_run = [
-                Command("Checkout new code", ["git pull"], False)] + self._commands
+        if checkout_branch:
+            commands_to_run.insert(0, Command(
+                "Checkout default branch", ["git checkout {}".format(BRANCH_NAME)], True))
+        if pull_first:
+            commands_to_run.insert(0, Command(
+                "Pull new code", ["git pull"], False))
+
         for command in commands_to_run:
             result = self._run_command(command)
             if result.error:
@@ -66,11 +78,10 @@ class Deployer:
         return result
 
 
-class DeployerOrchestrator:
-    _deployers = {}
-
+class DeployerOrchestrator(object):
     def __init__(self, base_dir):
         self.base_dir = base_dir
+        self._deployers = {}
         self._find_project_settings()
 
     def _find_project_settings(self):
@@ -85,21 +96,21 @@ class DeployerOrchestrator:
             if os.path.exists(settings_path):
                 self._deployers[project_dir] = Deployer(path)
 
-    def deploy(self, project_name, checkout_first):
+    def run_deployer(self, project_name, pull_first, checkout_branch):
         deployer = self._deployers.get(project_name)
         if not deployer:
-            return ({"message": "project '{0}' exist".format(project_name)}, 404)
-        result = deployer.deploy(checkout_first)
+            return ({"message": "project '{}' doesn't exist".format(project_name)}, 404)
+        result = deployer.deploy(pull_first, checkout_branch)
         if result.error:
-            return ({"message": "Encountered an error while running. Details:\nCommand: {0}, Step: '{1}'\n{2}: {3}".format(result.details.command, result.details.step, result.details.code, result.details.stderr)}, 500)
-        else:
-            return ({"message": "Success"},)
+            return ({"message": "Encountered an error while running. Details:\nCommand: {}, Step: '{}'\n{}: {}".format(result.details.command, result.details.step, result.details.code, result.details.stderr)}, 500)
+
+        return ({"message": "Success"},)
 
 
 class Server(BaseHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         self.orchestrator = DeployerOrchestrator(PROJECTS_DIR)
-        BaseHTTPRequestHandler.__init__(self, *args, **kwargs)
+        super(Server, self).__init__(*args, **kwargs)
 
     def respond_text(self, content, response_code=200, content_type="text/html"):
         self.send_response(response_code)
@@ -108,11 +119,7 @@ class Server(BaseHTTPRequestHandler):
         self.wfile.write(content + "\n")
 
     def respond_json(self, data, response_code=200):
-        self.respond_text(json.dumps(data), response_code,
-                          content_type="application/json")
-
-    def get_clear_path(self, path):
-        return path.split("?")[0][1:]
+        self.respond_text(json.dumps(data), response_code, content_type="application-json")
 
     def do_POST(self):
         try:
@@ -125,16 +132,17 @@ class Server(BaseHTTPRequestHandler):
             post_body = {}
 
         project = post_body.get("project")
-        checkout = bool(post_body.get("checkout")) or True
-        if project:
-            self.respond_json(*self.orchestrator.deploy(project, checkout))
-        else:
+        pull = bool(post_body.get("pull", True))
+        if not project:
             self.respond_json({"message": "Need to specify the project"}, 400)
 
+        self.respond_json(
+            *self.orchestrator.run_deployer(project, pull, BRANCH_NAME))
 
-if PROJECTS_DIR == "NOT_SPECIFIED":
-    raise Exception("Specify PROJECTS_DIR variable")
+    def do_GET(self):
+        self.respond_json({"health": "ok"})
 
-server = HTTPServer((HOST, PORT), Server)
+
+server = HTTPServer((HOST, int(PORT)), Server)
 server.serve_forever()
 server.server_close()

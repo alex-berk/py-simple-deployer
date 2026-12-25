@@ -5,10 +5,16 @@ from dataclasses import dataclass
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from typing import Optional, Tuple
 
-SETTINGS_FILENAME = "lhs-deployer-settings.json"
-PROJECTS_DIR = ""
-HOST = "0.0.0.0"
-PORT = 8069
+
+PROJECTS_DIR = os.getenv("PROJECTS_DIR")
+SETTINGS_FILENAME = os.getenv(
+    "SETTINGS_FILENAME", "lhs-deployer-settings.json")
+BRANCH_NAME = os.getenv("BRANCH_NAME", "")
+HOST = os.getenv("HOST", "0.0.0.0")
+PORT = os.getenv("PORT", "8069")
+
+if not PROJECTS_DIR:
+    raise Exception(f"Missing env param PROJECTS_DIR")
 
 
 @dataclass
@@ -29,7 +35,7 @@ class ErrorDetails:
 @dataclass
 class CommandResult:
     error: bool
-    details: ErrorDetails or None = None
+    details: ErrorDetails | None = None
 
 
 class Deployer:
@@ -59,11 +65,16 @@ class Deployer:
                                                         command=command.name, step=step))
         return CommandResult(error=False)
 
-    def deploy(self, checkout_first: bool) -> CommandResult:
+    def deploy(self, pull_first: bool, checkout_branch: str) -> CommandResult | None:
         commands_to_run = self._commands
-        if checkout_first:
-            commands_to_run = [
-                Command("Checkout new code", ["git pull"], False)] + self._commands
+        # todo: consider reloading after pulling new code
+        if checkout_branch:
+            commands_to_run.insert(0, Command(
+                "Checkout default branch", [f"git checkout {BRANCH_NAME}"], True))
+        if pull_first:
+            commands_to_run.insert(0, Command(
+                "Pull new code", ["git pull"], False))
+
         for command in commands_to_run:
             result = self._run_command(command)
             if result.error:
@@ -72,10 +83,9 @@ class Deployer:
 
 
 class DeployerOrchestrator:
-    _deployers = {}
-
     def __init__(self, base_dir: str) -> None:
         self.base_dir = base_dir
+        self._deployers = {}
         self._find_project_settings()
 
     def _find_project_settings(self):
@@ -90,15 +100,15 @@ class DeployerOrchestrator:
             if os.path.exists(settings_path):
                 self._deployers[project_dir] = Deployer(path)
 
-    def deploy(self, project_name: str, checkout_first: bool) -> Tuple[dict, Optional[int]]:
+    def run_deployer(self, project_name: str, checkout_first: bool) -> Tuple[dict, Optional[int]]:
         deployer = self._deployers.get(project_name)
         if not deployer:
-            return ({"message": f"project '{project_name}' exist"}, 404)
-        result = deployer.deploy(checkout_first)
+            return ({"message": f"project '{project_name}' doesn't exist"}, 404)
+        result = deployer.deploy(pull_first, checkout_branch)
         if result.error:
             return ({"message": f"Encountered an error while running. Details:\nCommand: {result.details.command}, Step: '{result.details.step}'\n{result.details.code}: {result.details.stderr}"}, 500)
-        else:
-            return ({"message": "Success"}, 200)
+
+        return ({"message": "Success"},)
 
 
 class Server(BaseHTTPRequestHandler):
@@ -116,9 +126,6 @@ class Server(BaseHTTPRequestHandler):
         self.respond_text(json.dumps(data), response_code,
                           content_type="application-json")
 
-    def get_clear_path(self, path: str) -> str:
-        return path.split("?")[0][1:]
-
     def do_POST(self):
         try:
             content_len = int(self.headers.get('Content-Length'))
@@ -130,16 +137,17 @@ class Server(BaseHTTPRequestHandler):
             post_body = {}
 
         project = post_body.get("project")
-        checkout = bool(post_body.get("checkout")) or True
-        if project:
-            self.respond_json(*self.orchestrator.deploy(project, checkout))
-        else:
+        pull = bool(post_body.get("pull", True))
+        if not project:
             self.respond_json({"message": "Need to specify the project"}, 400)
 
+        self.respond_json(
+            *self.orchestrator.run_deployer(project, pull, BRANCH_NAME))
 
-if not PROJECTS_DIR:
-    raise Exception("Specify PROJECTS_DIR variable")
+    def do_GET(self):
+        self.respond_json({"health": "ok"})
 
-server = HTTPServer((HOST, PORT), Server)
+
+server = HTTPServer((HOST, int(PORT)), Server)
 server.serve_forever()
 server.server_close()
