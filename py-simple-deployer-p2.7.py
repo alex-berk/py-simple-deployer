@@ -1,6 +1,8 @@
 import hmac
 import shlex
+import signal
 import subprocess
+import sys
 import threading
 import os
 import json
@@ -127,6 +129,8 @@ class DeployerOrchestrator(object):
 
 
 class Server(BaseHTTPRequestHandler):
+    timeout = 30  # seconds to wait for data from a client
+
     def __init__(self, *args, **kwargs):
         self.orchestrator = DeployerOrchestrator(PROJECTS_DIR)
         BaseHTTPRequestHandler.__init__(self, *args, **kwargs)
@@ -174,9 +178,13 @@ class Server(BaseHTTPRequestHandler):
 
 
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
-    daemon_threads = True
+    daemon_threads = False
 
 
 server = ThreadingHTTPServer((HOST, int(PORT)), Server)
-server.serve_forever()
-server.server_close()
+# on SIGTERM stop accepting requests, but finish the ones that are already running
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+try:
+    server.serve_forever()
+finally:
+    server.server_close()

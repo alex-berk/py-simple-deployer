@@ -1,6 +1,8 @@
 import hmac
 import shlex
+import signal
 import subprocess
+import sys
 import threading
 import os
 import json
@@ -78,7 +80,6 @@ class Deployer:
 
     def deploy(self, pull_first: bool) -> CommandResult:
         commands_to_run = self._commands
-        # todo: consider reloading after pulling new code
         if pull_first:
             commands_to_run.insert(0, Command(
                 "Pull new code", ["git checkout main", "git pull"], False))
@@ -130,6 +131,8 @@ class DeployerOrchestrator:
 
 
 class Server(BaseHTTPRequestHandler):
+    timeout = 30  # seconds to wait for data from a client
+
     def __init__(self, *args, **kwargs):
         self.orchestrator = DeployerOrchestrator(PROJECTS_DIR)
         super().__init__(*args, **kwargs)
@@ -178,5 +181,10 @@ class Server(BaseHTTPRequestHandler):
 
 
 server = ThreadingHTTPServer((HOST, int(PORT)), Server)
-server.serve_forever()
-server.server_close()
+server.daemon_threads = False
+# on SIGTERM stop accepting requests, but finish the ones that are already running
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+try:
+    server.serve_forever()
+finally:
+    server.server_close()
