@@ -100,7 +100,7 @@ class DeployerOrchestrator:
             if os.path.exists(settings_path):
                 self._deployers[project_dir] = Deployer(path)
 
-    def run_deployer(self, project_name: str, checkout_first: bool) -> Tuple[dict, Optional[int]]:
+    def run_deployer(self, project_name: str, pull_first: bool, checkout_branch: str) -> Tuple[dict, Optional[int]]:
         deployer = self._deployers.get(project_name)
         if not deployer:
             return ({"message": f"project '{project_name}' doesn't exist"}, 404)
