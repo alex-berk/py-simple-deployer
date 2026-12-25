@@ -23,6 +23,7 @@ After=network-online.target
 
 [Service]
 Type=simple
+User=root
 EnvironmentFile=/etc/simpledeploy.env
 ExecStart="<path to your python executable>" "<path to the script>"
 Restart=on-failure
