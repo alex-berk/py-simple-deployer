@@ -105,6 +105,7 @@ fi
 	setting UUID "$UUID"
 } > "$SETTINGS_FILE") && chmod 600 "$SETTINGS_FILE" || fail "Couldn't write $SETTINGS_FILE"
 
+# User=root makes systemd set HOME, which git needs to find the saved credentials.
 # On stop the deployer finishes the running deploy, so it gets time for that.
 # KillMode=process keeps the apps that were started by deploys running.
 cat > "$SERVICE_FILE" <<END || fail "Couldn't write $SERVICE_FILE"
@@ -115,6 +116,7 @@ After=network-online.target
 
 [Service]
 Type=simple
+User=root
 EnvironmentFile=$SETTINGS_FILE
 ExecStart="$PYTHON_EXECUTABLE" "$SCRIPT_DIR/py-simple-deployer-p$PYTHON_VERSION.py"
 Restart=on-failure
