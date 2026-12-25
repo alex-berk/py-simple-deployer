@@ -1,16 +1,26 @@
+import hmac
+import shlex
 import subprocess
+import threading
 import os
 import json
 from BaseHTTPServer import HTTPServer, BaseHTTPRequestHandler
+from SocketServer import ThreadingMixIn
 
 PROJECTS_DIR = os.getenv("PROJECTS_DIR")
 SETTINGS_FILENAME = os.getenv("SETTINGS_FILENAME", "lhs-deployer-settings.json")
-BRANCH_NAME = os.getenv("BRANCH_NAME", "")
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = os.getenv("PORT", "8069")
+UUID = os.getenv("UUID")
 
 if not PROJECTS_DIR:
     raise Exception("Missing env param PROJECTS_DIR")
+
+if not UUID:
+    raise Exception("Missing env param UUID")
+
+# requests are handled in parallel, but only one deploy can run at a time
+DEPLOY_LOCK = threading.Lock()
 
 
 class Command(object):
@@ -51,26 +61,26 @@ class Deployer(object):
                 Command(command["name"], command["steps"], command.get("optional", False)))
 
     def _run_command(self, command):
-        os.chdir(self.base_path)
         for step in command.steps:
-            step_args = step.split()
-            command_out = subprocess.Popen(
-                step_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            out, err = command_out.communicate()
-            if command_out.returncode and not command.optional:
-                return CommandResult(True, ErrorDetails(code=command_out.returncode, stderr=err,
+            try:
+                command_out = subprocess.Popen(
+                    shlex.split(step.encode("utf-8")), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.base_path)
+                _, err = command_out.communicate()
+                code = command_out.returncode
+            except (IndexError, OSError, ValueError) as e:  # missing executable or malformed step
+                code, err = 127, str(e)
+            if code and not command.optional:
+                return CommandResult(True, ErrorDetails(code=code, stderr=err,
                                                         command=command.name, step=step))
         return CommandResult(error=False)
 
-    def deploy(self, pull_first, checkout_branch):
+    def deploy(self, pull_first):
         commands_to_run = self._commands
-        if checkout_branch:
-            commands_to_run.insert(0, Command(
-                "Checkout default branch", ["git checkout {}".format(BRANCH_NAME)], True))
         if pull_first:
             commands_to_run.insert(0, Command(
-                "Pull new code", ["git pull"], False))
+                "Pull new code", ["git checkout main", "git pull"], False))
 
+        result = CommandResult(error=False)
         for command in commands_to_run:
             result = self._run_command(command)
             if result.error:
@@ -82,6 +92,7 @@ class DeployerOrchestrator(object):
     def __init__(self, base_dir):
         self.base_dir = base_dir
         self._deployers = {}
+        self._invalid_settings = {}
         self._find_project_settings()
 
     def _find_project_settings(self):
@@ -94,13 +105,21 @@ class DeployerOrchestrator(object):
             path = os.path.join(self.base_dir, project_dir)
             settings_path = os.path.join(path, SETTINGS_FILENAME)
             if os.path.exists(settings_path):
-                self._deployers[project_dir] = Deployer(path)
+                # one broken config shouldn't affect other projects
+                try:
+                    self._deployers[project_dir] = Deployer(path)
+                except (AttributeError, EnvironmentError, KeyError, TypeError, ValueError) as e:
+                    self._invalid_settings[project_dir] = repr(e)
 
-    def run_deployer(self, project_name, pull_first, checkout_branch):
+    def run_deployer(self, project_name, pull_first):
+        if project_name in self._invalid_settings:
+            return ({"message": "Invalid deploy settings for project '{}': {}".format(
+                project_name, self._invalid_settings[project_name])}, 500)
         deployer = self._deployers.get(project_name)
         if not deployer:
             return ({"message": "project '{}' doesn't exist".format(project_name)}, 404)
-        result = deployer.deploy(pull_first, checkout_branch)
+        with DEPLOY_LOCK:
+            result = deployer.deploy(pull_first)
         if result.error:
             return ({"message": "Encountered an error while running. Details:\nCommand: {}, Step: '{}'\n{}: {}".format(result.details.command, result.details.step, result.details.code, result.details.stderr)}, 500)
 
@@ -110,7 +129,7 @@ class DeployerOrchestrator(object):
 class Server(BaseHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         self.orchestrator = DeployerOrchestrator(PROJECTS_DIR)
-        super(Server, self).__init__(*args, **kwargs)
+        BaseHTTPRequestHandler.__init__(self, *args, **kwargs)
 
     def respond_text(self, content, response_code=200, content_type="text/html"):
         self.send_response(response_code)
@@ -121,28 +140,43 @@ class Server(BaseHTTPRequestHandler):
     def respond_json(self, data, response_code=200):
         self.respond_text(json.dumps(data), response_code, content_type="application-json")
 
+    def is_authorized(self):
+        token = self.headers.get("Authorization", "")
+        expected = "Bearer " + UUID
+        return hmac.compare_digest(token, expected)
+
     def do_POST(self):
+        if not self.is_authorized():
+            self.respond_json({"message": "Unauthorized"}, 401)
+            return
+
         try:
             content_len = int(self.headers.get('Content-Length'))
             post_body = json.loads(
                 self.rfile.read(content_len).decode('utf-8'))
-        except ValueError:
+        except (TypeError, ValueError):
             post_body = {}
-        except TypeError:
+
+        if not isinstance(post_body, dict):
             post_body = {}
 
         project = post_body.get("project")
         pull = bool(post_body.get("pull", True))
-        if not project:
+        if not project or not isinstance(project, basestring):
             self.respond_json({"message": "Need to specify the project"}, 400)
+            return
 
         self.respond_json(
-            *self.orchestrator.run_deployer(project, pull, BRANCH_NAME))
+            *self.orchestrator.run_deployer(project, pull))
 
     def do_GET(self):
         self.respond_json({"health": "ok"})
 
 
-server = HTTPServer((HOST, int(PORT)), Server)
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
+
+server = ThreadingHTTPServer((HOST, int(PORT)), Server)
 server.serve_forever()
 server.server_close()
